@@ -35,6 +35,68 @@ namespace XiboClient.Control
             _parent = parent;
         }
 
+        private int? TryGetWidgetIdFromQuery()
+        {
+            try
+            {
+                var id = HttpContext.Request.QueryString["id"];
+
+                if (string.IsNullOrEmpty(id))
+                {
+                    return null;
+                }
+
+                if (int.TryParse(id, out var widgetId))
+                {
+                    return widgetId;
+                }
+
+                return null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private int? TryGetWidgetIdFromReferrer()
+        {
+            try
+            {
+                var referrer = HttpContext.Request.UrlReferrer;
+
+                if (referrer == null)
+                {
+                    return null;
+                }
+
+                var fileName = System.IO.Path.GetFileName(referrer.AbsolutePath);
+
+                if (string.IsNullOrEmpty(fileName))
+                {
+                    return null;
+                }
+
+                if (!fileName.EndsWith(".htm", StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+
+                var idPart = fileName.Substring(0, fileName.Length - 4);
+
+                if (int.TryParse(idPart, out var widgetId))
+                {
+                    return widgetId;
+                }
+
+                return null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         /// <summary>
         /// Expire the current Widget
         /// </summary>
@@ -47,9 +109,70 @@ namespace XiboClient.Control
                 return;
             }
 
+            DurationRequest data = null;
+            string rawBody = null;
+            var contentLength = HttpContext.Request.ContentLength64;
+
             try
             {
-                var data = await HttpContext.GetRequestDataAsync<DurationRequest>();
+                if (contentLength > 0 && HttpContext.Request.InputStream != null)
+                {
+                    var buffer = new byte[contentLength];
+                    var totalRead = 0;
+
+                    var zeroReadRetries = 0;
+                    var maxZeroReadRetries = 5;
+
+                    while (totalRead < contentLength)
+                    {
+                        var read = await HttpContext.Request.InputStream.ReadAsync(
+                            buffer,
+                            totalRead,
+                            (int)contentLength - totalRead
+                        );
+
+                        if (read == 0)
+                        {
+                            zeroReadRetries++;
+
+                            if (zeroReadRetries >= maxZeroReadRetries)
+                            {
+                                break;
+                            }
+
+                            await System.Threading.Tasks.Task.Delay(25);
+                            continue;
+                        }
+
+                        zeroReadRetries = 0;
+                        totalRead += read;
+                    }
+
+                    rawBody = System.Text.Encoding.UTF8.GetString(buffer, 0, totalRead);
+                }
+                else
+                {
+                    rawBody = "";
+                }
+
+                data = Newtonsoft.Json.JsonConvert.DeserializeObject<DurationRequest>(rawBody);
+
+                if (data == null)
+                {
+                    var fallbackWidgetId = TryGetWidgetIdFromQuery();
+
+                    if (!fallbackWidgetId.HasValue)
+                    {
+                        fallbackWidgetId = TryGetWidgetIdFromReferrer();
+                    }
+
+                    if (fallbackWidgetId.HasValue)
+                    {
+                        _parent.Duration("expire", fallbackWidgetId.Value, 0);
+                    }
+
+                    return;
+                }
                 _parent.Duration("expire", data.id, 0);
             }
             catch (Exception e)
